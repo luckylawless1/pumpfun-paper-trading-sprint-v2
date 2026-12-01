@@ -1,11 +1,10 @@
 // DipSnap: a pump.fun paper-trading bot for the agent-fun/replay/v2 harness.
 //
 // The bot watches every new curve from its CreateEvent and keeps a small tape per mint:
-// first price, peak price, dip low, trade count, net SOL inflow and distinct buyers. A mint
-// becomes a buy on one of two triggers, decided from the batch stream only:
-//   - momentum: the price is well above its first print and still near its peak, with real
-//     net inflow and several distinct buyers behind it;
-//   - dipsnap: the price ran up, dipped hard from the peak, and has started to recover.
+// first price, peak price, trade count, net SOL inflow, distinct buyers and whether the
+// creator has sold. A young mint becomes a buy when its price is moderately above its
+// first print and still near its peak, with real net inflow and several distinct buyers
+// behind it — and never once the creator has sold, which is the classic rug tell.
 // Positions are sold whole on a stop loss, a trailing stop, a take profit, or a time stop,
 // which frees the open-position slots so the bot keeps cycling through fresh coins instead
 // of holding a handful to the end. Every decision is a pure function of the hello message
@@ -17,40 +16,37 @@ import { LAMPORTS_PER_SOL, runBot, type OrderInput, type Pubkey } from './vendor
 const SOL = Number(LAMPORTS_PER_SOL);
 
 /** Entry sizing: never more than this on one coin (the 1%-of-reserve cap may allow less). */
-const STAKE_SOL = 0.2;
+const STAKE_SOL = 0.15;
 /** A buy below this is not worth its fees, and does not count toward the round-trip bar. */
 const MIN_BUY_SOL = 0.02;
 /** Slippage tolerance on buys; sells go out wide open so an exit is never refused. */
 const BUY_SLIP_BPS = 1500;
 const SELL_SLIP_BPS = 10_000;
 
-/** A curve younger than this is mostly bundled launch flow; older than this it is stale. */
-const MIN_AGE_SLOTS = 120;
-const MAX_AGE_SLOTS = 4000;
+/** Entries are young: the launch tape is read early, and a stale curve is skipped. */
+const MIN_AGE_SLOTS = 30;
+const MAX_AGE_SLOTS = 900;
 /** Tape evidence a mint needs before either trigger may fire. */
-const MIN_TRADES = 20;
-const MIN_BUYERS = 5;
-const MIN_NET_INFLOW_SOL = 2.0;
-const MAX_TOP_BUYER_SHARE = 0.7;
+const MIN_TRADES = 15;
+const MIN_BUYERS = 4;
+const MAX_BUYERS = 60;
+const MIN_NET_INFLOW_SOL = 1.5;
+const MAX_TOP_BUYER_SHARE = 0.5;
 /** Real SOL reserve bounds at entry: enough traction, not already near completion. */
 const MIN_REAL_QUOTE_SOL = 2;
 const MAX_REAL_QUOTE_SOL = 80;
 /** Momentum trigger: price versus first print, and versus its own peak. */
-const MOM_UP = 1.15;
-const MOM_MAX_UP = 2.2;
-const MOM_NEAR_HIGH = 0.95;
-/** DipSnap trigger: a real run, a hard dip from the peak, then a recovery off the low. */
-const DIP_RAN = 1.3;
-const DIP_DEPTH = 0.65;
-const DIP_RECOVER = 1.1;
+const MOM_UP = 1.1;
+const MOM_MAX_UP = 1.8;
+const MOM_NEAR_HIGH = 0.94;
 
 /** Exits, against the position's cost (value is the curve's simulated sell-out). */
 const STOP_LOSS = 0.85;
-const TAKE_PROFIT = 1.25;
-const TRAIL_ARM = 1.08;
-const TRAIL_DROP = 0.9;
-const TIME_STOP_SLOTS = 1800;
-const TIME_STOP_MAX_RATIO = 1.02;
+const TAKE_PROFIT = 1.3;
+const TRAIL_ARM = 1.12;
+const TRAIL_DROP = 0.92;
+const TIME_STOP_SLOTS = 1200;
+const TIME_STOP_MAX_RATIO = 1.03;
 /** After an exit the same mint rests this long; at most this many entries per mint. */
 const COOLDOWN_SLOTS = 500;
 const MAX_ENTRIES_PER_MINT = 2;
@@ -66,6 +62,8 @@ interface Tape {
   buyers: Map<Pubkey, number>;
   entries: number;
   cooldownUntil: number;
+  creator: Pubkey | null;
+  creatorSold: boolean;
 }
 
 interface Held {
@@ -94,7 +92,7 @@ function sellOut(vq: bigint, vt: bigint, tokens: bigint): number {
 function watchBatch(batch: { events: readonly { event: string; mint: Pubkey; slot: number }[] }): void {
   for (const e of batch.events) {
     if (e.event === 'CreateEvent') {
-      const c = e as unknown as { virtual_quote_reserves: string; virtual_token_reserves: string };
+      const c = e as unknown as { virtual_quote_reserves: string; virtual_token_reserves: string; creator: Pubkey };
       if (!tapes.has(e.mint)) {
         const p = priceOf(BigInt(c.virtual_quote_reserves), BigInt(c.virtual_token_reserves));
         tapes.set(e.mint, {
@@ -108,6 +106,8 @@ function watchBatch(batch: { events: readonly { event: string; mint: Pubkey; slo
           buyers: new Map<Pubkey, number>(),
           entries: 0,
           cooldownUntil: -1,
+          creator: c.creator,
+          creatorSold: false,
         });
       }
       continue;
@@ -138,26 +138,24 @@ function watchBatch(batch: { events: readonly { event: string; mint: Pubkey; slo
       if (mine > tape.topBuyerSol) tape.topBuyerSol = mine;
     } else {
       tape.sellSol += sol;
+      if (tape.creator !== null && t.user === tape.creator) tape.creatorSold = true;
     }
   }
 }
 
-/** The two entry triggers, read off one mint's tape at the current slot. */
+/** The entry trigger, read off one mint's tape at the current slot. */
 function entrySignal(tape: Tape, price: number, slot: number, createdSlot: number): boolean {
   const age = slot - createdSlot;
   if (age < MIN_AGE_SLOTS || age > MAX_AGE_SLOTS) return false;
-  if (tape.trades < MIN_TRADES || tape.buyers.size < MIN_BUYERS) return false;
+  if (tape.trades < MIN_TRADES || tape.buyers.size < MIN_BUYERS || tape.buyers.size > MAX_BUYERS) return false;
+  if (tape.creatorSold) return false;
   if (tape.buySol - tape.sellSol < MIN_NET_INFLOW_SOL) return false;
   if (tape.buySol > 0 && tape.topBuyerSol / tape.buySol > MAX_TOP_BUYER_SHARE) return false;
-  const momentum =
+  return (
     price >= tape.firstPrice * MOM_UP &&
     price <= tape.firstPrice * MOM_MAX_UP &&
-    price >= tape.peakPrice * MOM_NEAR_HIGH;
-  const dipsnap =
-    tape.peakPrice >= tape.firstPrice * DIP_RAN &&
-    price <= tape.peakPrice * DIP_DEPTH &&
-    price >= tape.lowAfterPeak * DIP_RECOVER;
-  return momentum || dipsnap;
+    price >= tape.peakPrice * MOM_NEAR_HIGH
+  );
 }
 
 await runBot({
@@ -192,7 +190,9 @@ await runBot({
       const ratio = value / Number(pos.cost_lamports);
       if (ratio > mine.peakRatio) mine.peakRatio = ratio;
       const heldSlots = state.slot - mine.sinceSlot;
+      const tape = tapes.get(mint);
       const exit =
+        (tape !== undefined && tape.creatorSold) ||
         ratio <= STOP_LOSS ||
         ratio >= TAKE_PROFIT ||
         (mine.peakRatio >= TRAIL_ARM && ratio <= mine.peakRatio * TRAIL_DROP) ||
