@@ -28,28 +28,29 @@ const SELL_SLIP_BPS = 10_000;
 const MIN_AGE_SLOTS = 120;
 const MAX_AGE_SLOTS = 4000;
 /** Tape evidence a mint needs before either trigger may fire. */
-const MIN_TRADES = 10;
+const MIN_TRADES = 20;
 const MIN_BUYERS = 5;
-const MIN_NET_INFLOW_SOL = 1.0;
+const MIN_NET_INFLOW_SOL = 2.0;
 const MAX_TOP_BUYER_SHARE = 0.7;
 /** Real SOL reserve bounds at entry: enough traction, not already near completion. */
 const MIN_REAL_QUOTE_SOL = 2;
 const MAX_REAL_QUOTE_SOL = 80;
 /** Momentum trigger: price versus first print, and versus its own peak. */
-const MOM_UP = 1.3;
-const MOM_NEAR_HIGH = 0.92;
+const MOM_UP = 1.15;
+const MOM_MAX_UP = 2.2;
+const MOM_NEAR_HIGH = 0.95;
 /** DipSnap trigger: a real run, a hard dip from the peak, then a recovery off the low. */
 const DIP_RAN = 1.3;
-const DIP_DEPTH = 0.75;
-const DIP_RECOVER = 1.06;
+const DIP_DEPTH = 0.65;
+const DIP_RECOVER = 1.1;
 
 /** Exits, against the position's cost (value is the curve's simulated sell-out). */
-const STOP_LOSS = 0.78;
-const TAKE_PROFIT = 1.45;
-const TRAIL_ARM = 1.25;
-const TRAIL_DROP = 0.85;
-const TIME_STOP_SLOTS = 5000;
-const TIME_STOP_MAX_RATIO = 1.1;
+const STOP_LOSS = 0.85;
+const TAKE_PROFIT = 1.25;
+const TRAIL_ARM = 1.08;
+const TRAIL_DROP = 0.9;
+const TIME_STOP_SLOTS = 1800;
+const TIME_STOP_MAX_RATIO = 1.02;
 /** After an exit the same mint rests this long; at most this many entries per mint. */
 const COOLDOWN_SLOTS = 500;
 const MAX_ENTRIES_PER_MINT = 2;
@@ -148,7 +149,10 @@ function entrySignal(tape: Tape, price: number, slot: number, createdSlot: numbe
   if (tape.trades < MIN_TRADES || tape.buyers.size < MIN_BUYERS) return false;
   if (tape.buySol - tape.sellSol < MIN_NET_INFLOW_SOL) return false;
   if (tape.buySol > 0 && tape.topBuyerSol / tape.buySol > MAX_TOP_BUYER_SHARE) return false;
-  const momentum = price >= tape.firstPrice * MOM_UP && price >= tape.peakPrice * MOM_NEAR_HIGH;
+  const momentum =
+    price >= tape.firstPrice * MOM_UP &&
+    price <= tape.firstPrice * MOM_MAX_UP &&
+    price >= tape.peakPrice * MOM_NEAR_HIGH;
   const dipsnap =
     tape.peakPrice >= tape.firstPrice * DIP_RAN &&
     price <= tape.peakPrice * DIP_DEPTH &&
