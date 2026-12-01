@@ -27,10 +27,10 @@ const SELL_SLIP_BPS = 10_000;
 const MIN_AGE_SLOTS = 30;
 const MAX_AGE_SLOTS = 900;
 /** Tape evidence a mint needs before either trigger may fire. */
-const MIN_TRADES = 15;
+const MIN_TRADES = 25;
 const MIN_BUYERS = 4;
 const MAX_BUYERS = 60;
-const MIN_NET_INFLOW_SOL = 1.5;
+const MIN_NET_INFLOW_SOL = 2.5;
 const MAX_TOP_BUYER_SHARE = 0.5;
 /** Real SOL reserve bounds at entry: enough traction, not already near completion. */
 const MIN_REAL_QUOTE_SOL = 2;
@@ -41,11 +41,11 @@ const MOM_MAX_UP = 1.8;
 const MOM_NEAR_HIGH = 0.94;
 
 /** Exits, against the position's cost (value is the curve's simulated sell-out). */
-const STOP_LOSS = 0.85;
-const TAKE_PROFIT = 1.3;
-const TRAIL_ARM = 1.12;
-const TRAIL_DROP = 0.92;
-const TIME_STOP_SLOTS = 1200;
+const STOP_LOSS = 0.9;
+const TAKE_PROFIT = 1.22;
+const TRAIL_ARM = 1.08;
+const TRAIL_DROP = 0.94;
+const TIME_STOP_SLOTS = 900;
 const TIME_STOP_MAX_RATIO = 1.03;
 /** After an exit the same mint rests this long; at most this many entries per mint. */
 const COOLDOWN_SLOTS = 500;
